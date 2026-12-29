@@ -26,13 +26,13 @@ NASA / NOAA  ->  message queue  ->  database  ->  cleaning  ->  tests  ->  model
 
 **Cleaning (dbt).** dbt runs a series of SQL queries in the right order. The first removes duplicates and sorts out the types. The next works out useful extras, such as the pressure of the solar wind.
 
-**Tests.** This is my favourite part. After cleaning, 18 automatic tests run. If something is wrong, the pipeline stops, and the model never sees the bad data.
+**Tests.** This is my favourite part. After cleaning, 16 automatic tests run, plus a separate check for gaps and missing values. If something is wrong, the pipeline stops, and the model never sees the bad data.
 
 A tool called Dagster runs all of this in order and shows you which step failed.
 
 ### The tests found something
 
-I first tested everything on data I had simulated, and it all passed. Then I switched to ten years of real NASA data, and two tests failed.
+I first tested everything on data I had simulated, and it all passed. Then I switched to ten years of real NASA data, and two checks failed.
 
 **The first was a real problem in the data.** One test checks a simple fact from geometry: one part of an arrow can't be longer than the whole arrow. In 11 of the 87,371 hours, NASA's numbers said it was. NASA averages and rounds the two values separately, and when the field is very weak the rounding can push one past the other. I correct those hours now.
 
@@ -42,7 +42,7 @@ Simulated data tells you whether your code works. Real data tells you whether yo
 
 ## Half two: the model
 
-I could have trained a neural network to go straight from measurements to Dst. I tried that, and it did badly. It was even worse than guessing "nothing will change".
+I could have trained a neural network to go straight from measurements to Dst. I tried that, and it did badly. It was even worse than guessing "nothing will change". But I later found that my comparison wasn't fair, which I explain below.
 
 But physicists have known since 1975 roughly how this works. Think of a leaky bucket. The solar wind pours energy in, and it slowly drains out:
 
@@ -50,9 +50,9 @@ But physicists have known since 1975 roughly how this works. Think of a leaky bu
 change in storm strength = energy coming in - energy leaking out
 ```
 
-The difficult part is knowing how fast it fills and drains at any moment. So that's all the neural network has to do. It reads the last 24 hours and predicts those two numbers, and the equation does the rest, step by step into the future.
+The difficult part is knowing how fast it fills and drains at any moment. So that's the neural network's main job. It reads the last 24 hours and predicts those two numbers, and the equation does the rest, step by step into the future. The network may then adjust the answer, but by at most 25 nanotesla either way.
 
-This is called a **physics-informed** model. The network can't come up with something physically silly, because the equation won't let it. The network is a **GRU**, a type that reads a sequence one step at a time and keeps a memory of what it has seen.
+This is called a **physics-informed** model. The equation and that limit keep the network from straying far from what physics allows. The network is a **GRU**, a type that reads a sequence one step at a time and keeps a memory of what it has seen.
 
 ## How well does it work?
 
@@ -63,11 +63,14 @@ The numbers below show the typical size of the error, so smaller is better (they
 | Method | All hours | Storm hours only |
 |---|---|---|
 | **Heliostream** | **8.2** | **19.9** |
-| The 1975 equation alone | about 9.8 | about 22.5 |
-| "Nothing will change" | about 9.4 | about 26.0 |
-| Neural network alone | about 12.7 | about 26.7 |
+| Simple straight-line formula (linear regression), no physics | 8.2 | 20.7 |
+| The physics equation alone (its version from 2000) | 10.0 | 22.6 |
+| "Nothing will change" | 9.7 | 26.2 |
+| Neural network alone, not told the current Dst | 13.1 | 33.7 |
 
-Mixing the two beats either one on its own.
+**Look at the second row.** A plain formula with no physics ties with Heliostream over all hours and is only a little worse in storms. I haven't tested whether that small gap is more than luck.
+
+The last row isn't a fair fight either. Heliostream is told the current Dst, and that network wasn't. Knowing the current value turns out to be most of the advantage: without it, the plain formula gets 12.5 and 27.7. So I can't claim yet that the physics is what makes Heliostream good. The next step is to train the network again with the current Dst.
 
 **It also says how sure it is.** Each prediction comes with a range that should contain the real value 90% of the time. To set the width, I looked at how wrong the model was on data it hadn't trained on and used that. This is called **conformal prediction**. In the test, the ranges were right 88.5% of the time, which is close.
 

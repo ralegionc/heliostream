@@ -217,9 +217,9 @@ The industry-standard tool for writing those transformations in SQL, with tests 
 and dependencies tracked automatically.
 
 **Data quality test**
-An automated check that fails loudly if the data is wrong. This project has 18, including
-physics-based ones like "|Bz| must never exceed Bt." **These caught two real problems in
-NASA's data** (section 8).
+An automated check that fails loudly if the data is wrong. This project has 16 dbt tests,
+including physics-based ones like "|Bz| must never exceed Bt," and a separate quality gate for
+null rates, value ranges and gaps. **Each caught one thing when real NASA data arrived** (section 8).
 
 **Idempotent**
 An operation you can safely run twice without doubling your data. If the same hour arrives
@@ -255,8 +255,8 @@ drift apart and the model would be fed subtly different inputs than it was valid
 Four things, each of which you can run:
 
 1. **A pipeline** that pulls real solar wind measurements from NASA, streams them through a
-   message bus into a database, transforms them into model-ready features with 18 automated
-   quality tests, and refuses to proceed if the data is bad.
+   message bus into a database, transforms them into model-ready features with 16 automated
+   dbt tests and a quality gate, and refuses to proceed if the data is bad.
 
 2. **A forecasting model** that predicts Dst 1 to 6 hours ahead. Its distinguishing feature
    is that the physics of the ring current is built into its structure, not left for it to
@@ -278,20 +278,26 @@ Trained and tested on **87,371 hours of real NASA OMNI data spanning 2014 to 202
 | Model | RMSE (nT) | Storm RMSE (nT) | What it is |
 |---|:---:|:---:|---|
 | **Physics-informed hybrid (this project)** | **8.16** | **19.89** | Neural network with the ring-current equation built in |
-| O'Brien-McPherron | ~9.8 | ~22.5 | The classical physics equation alone, no learning |
-| Persistence | ~9.4 | ~26.0 | "Nothing will change" |
-| GRU (black box) | ~12.7 | ~26.7 | Standard neural network, no physics |
+| Linear regression, solar wind + current Dst | 8.16 | 20.71 | No physics, no neural network |
+| Persistence | 9.66 | 26.15 | "Nothing will change" |
+| O'Brien-McPherron | 9.99 | 22.63 | The classical physics equation alone, no learning |
+| Linear regression, solar wind only | 12.50 | 27.72 | As above, without the current Dst |
+| GRU (black box), solar wind only | 13.13 | 33.73 | Standard neural network, not given the current Dst |
+
+All rows use the same data and the same test period. The linear rows come from `eval_linear.py`.
 
 **Uncertainty calibration: 88.5% coverage against a 90% target.** When the model says it is
 90% confident, it is right about 88.5% of the time. Close to honest.
 
 Three things worth noticing:
 
-- **The physics prior earns its place.** The hybrid beats the black-box GRU by a wide margin
-  on the same data with the same inputs. Building in what we already know about the ring
-  current works better than making the network rediscover it.
-- **The black box loses to persistence.** A standard neural network performs *worse* than
-  assuming nothing changes. This is a useful humility check on "just throw a neural net at it."
+- **The gain from physics is not shown yet.** Linear regression with the current Dst ties the
+  hybrid over all hours (8.16) and is slightly worse in storms (20.71 against 19.89). That storm
+  gap has not been tested for noise.
+- **The black-box comparison is not fair.** The hybrid starts from the current Dst. The GRU's
+  `forward` accepts `dst0` but ignores it, and Dst is not among its input features. Persistence
+  knows the current value too, which is why it beats the GRU. The two linear rows show how much
+  that one input is worth. A fair test needs the GRU retrained with the current Dst.
 - **Storm RMSE is roughly 2.5x the overall RMSE.** The hard hours are much harder. This is
   consistent with the research literature, where extreme events remain the open problem.
 
@@ -394,7 +400,7 @@ than colons in `PYTHONPATH`. The `make` shortcuts will not exist unless you use 
                                                                                      │
                                                                                      ▼
                                                                           dbt: staging -> features
-                                                                          (+ 18 automated tests)
+                                                                          (+ 16 automated tests)
                                                                                      │
                                                                                      ▼
                                                                             quality gate
@@ -415,7 +421,7 @@ A normal neural network would take the solar wind and directly output a number. 
 does something different.
 
 Physicists have known since 1975 roughly how the ring current behaves. It follows an
-equation with two pieces:
+equation with two pieces (this project uses the 2000 version by O'Brien and McPherron):
 
 ```
    rate of change of the ring current  =  injection  -  decay
@@ -431,15 +437,15 @@ the forecast trajectory.
 
 Why this is better:
 
-- The forecast is **physically shaped by construction**. It cannot produce a nonsensical
-  trajectory, because storms build and recover the way the equation says they do.
+- The forecast is **physically shaped by construction**. Storms build and recover the way the
+  equation says they do, apart from a learned correction of at most 25 nT either way.
 - The network only has to learn the hard part (how strongly this particular solar wind
   drives the ring current), not the easy part (that recovery is exponential).
 - It **degrades gracefully**. When inputs are noisy or missing, the physics keeps the forecast
   sensible, whereas a black box can produce anything.
 
 A small, deliberately bounded "residual" correction lets the network fix systematic errors in
-the 1975 equation without being able to ignore the physics entirely. The whole thing, ODE
+the equation without being able to ignore the physics entirely. The whole thing, ODE
 included, is written in PyTorch and is differentiable, so training adjusts the network
 *through* the physics.
 
@@ -450,7 +456,7 @@ included, is written in PyTorch and is differentiable, so training adjusts the n
 This is the part worth reading if you care about data engineering.
 
 The pipeline's automated tests were written against the simulator, where everything was
-clean. The moment they met real NASA data, **two tests went red**. Both were informative,
+clean. The moment they met real NASA data, **two checks went red**. Both were informative,
 and in opposite ways.
 
 ### Bug 1: physically impossible magnetic fields (a real defect)
@@ -514,7 +520,7 @@ heliostream/
 ├── dashboard/index.html         the storm nowcast dashboard
 ├── data_engineering/            THE PIPELINE
 │   ├── heliostream_de/            producer, bus, consumer, warehouse, quality gate
-│   ├── dbt/                       SQL transformations + 18 tests
+│   ├── dbt/                       SQL transformations + 16 tests
 │   ├── dashboard/                 the warehouse dashboard (Streamlit)
 │   ├── orchestration/             Dagster assets, jobs, schedule
 │   ├── docker-compose.yml         Redpanda + console + producer + consumer
