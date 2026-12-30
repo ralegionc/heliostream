@@ -41,14 +41,24 @@ def _factors():
     return np.full(len(C.HORIZONS), float(_n.ppf(0.95)))
 
 
+def window_inputs(norm, window_df):
+    """Model inputs from one raw hourly window: (x (L,F), swf (3,), engineered df).
+    Shared by the live service and the archive replay so both feed the model
+    exactly the same way."""
+    win = F.engineer(window_df)
+    x = norm.transform(win)[-C.LOOKBACK:, :].astype("float32")
+    last = win.iloc[-1]
+    swf = np.array([last["v"], last["n"], last["bz"]], dtype="float32")
+    return x, swf, win
+
+
 def build_nowcast(model, norm, window_df, dst0, source="noaa-live", factors=None):
     """window_df: raw hourly RAW_COLS, length == LOOKBACK. Returns nowcast dict."""
     if factors is None:
         factors = _factors()
-    win = F.engineer(window_df)
-    x = norm.transform(win)[None, -C.LOOKBACK:, :].astype("float32")
+    x, swf, win = window_inputs(norm, window_df)
+    x, swf = x[None], swf[None]
     last = win.iloc[-1]
-    swf = np.array([[last["v"], last["n"], last["bz"]]], dtype="float32")
     d0 = np.array([dst0], dtype="float32")
 
     model.eval()

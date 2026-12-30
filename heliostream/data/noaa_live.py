@@ -1,9 +1,13 @@
 """Live upstream solar wind from NOAA SWPC.
 
-Pulls the rolling magnetometer and plasma JSON feeds (which automatically carry
-whichever spacecraft SWPC has marked 'active' -- DSCOVR/ACE today, SOLAR-1/IMAP
-as the 2026 migration completes), resamples to hourly, and returns the most
-recent LOOKBACK-hour window ready for the model. Also makes a best-effort fetch
+Pulls the rolling real-time (RTSW) magnetometer and plasma JSON feeds. These
+carry every L1 spacecraft SWPC receives (SOLAR-1, ACE, IMAP, DSCOVR); we keep
+the rows SWPC has marked 'active', which is the spacecraft its own forecasters
+use. Resamples to hourly and returns the most recent LOOKBACK-hour window
+ready for the model.
+
+SWPC retired the older /products/solar-wind/*-1-day.json files in 2026; they
+now return 404, so this module reads /json/rtsw/ instead. Also makes a best-effort fetch
 of a real-time Dst anchor for the physics initial condition.
 
 Requires internet; the build sandbox cannot reach NOAA, so this path is
@@ -17,20 +21,35 @@ import pandas as pd
 
 from .. import config as C
 
-BASE = "https://services.swpc.noaa.gov/products/solar-wind"
-MAG = f"{BASE}/mag-1-day.json"
-PLASMA = f"{BASE}/plasma-1-day.json"
+BASE = "https://services.swpc.noaa.gov/json/rtsw"
+MAG = f"{BASE}/rtsw_mag_1m.json"
+PLASMA = f"{BASE}/rtsw_wind_1m.json"
+# RTSW column names -> the names the rest of this module uses
+RENAME = {"proton_density": "density", "proton_speed": "speed"}
 # Candidate real-time Dst-like products (tried in order; optional).
 DST_CANDIDATES = [
     "https://services.swpc.noaa.gov/products/kyoto-dst.json",
 ]
 
 
-def _table(url, timeout=30):
-    import requests
-    rows = requests.get(url, timeout=timeout).json()
+def parse_table(rows):
+    """JSON rows -> DataFrame. Accepts SWPC's two layouts: a list of records
+    (RTSW, where only rows marked active are kept) or a header row followed
+    by value rows (the older products)."""
+    if rows and isinstance(rows[0], dict):
+        df = pd.DataFrame(rows)
+        if "active" in df:
+            df = df[df["active"].astype(bool)]
+        return df.rename(columns=RENAME).reset_index(drop=True)
     header, data = rows[0], rows[1:]
     return pd.DataFrame(data, columns=header)
+
+
+def _table(url, timeout=30):
+    import requests
+    r = requests.get(url, timeout=timeout)
+    r.raise_for_status()
+    return parse_table(r.json())
 
 
 def _to_hourly(df, time_col, num_cols):
@@ -56,12 +75,14 @@ def fetch_recent_dst():
     return None
 
 
-def fetch_window(lookback=C.LOOKBACK):
-    """Return (window_df, dst0). window_df has RAW_COLS at hourly cadence,
-    length >= lookback (most recent hours). dst0 is the physics init state."""
-    mag = _table(MAG)          # time_tag, bx_gsm, by_gsm, bz_gsm, lon_gsm, lat_gsm, bt
-    pla = _table(PLASMA)       # time_tag, density, speed, temperature
+def clean_window(mag, pla, lookback=C.LOOKBACK):
+    """Turn raw 1-minute mag + plasma tables into the model's hourly window.
 
+    This is the live service's gap handling, kept in one place so the archive
+    replay (heliostream/replay.py) runs exactly the same code: hourly means,
+    gaps of up to 3 hours filled by interpolation, longer gaps dropped, and an
+    error if fewer than `lookback` clean hours remain.
+    """
     mag_h = _to_hourly(mag, "time_tag", ["by_gsm", "bz_gsm", "bt"])
     pla_h = _to_hourly(pla, "time_tag", ["density", "speed"])
     df = mag_h.join(pla_h, how="inner").rename(columns={
@@ -71,7 +92,15 @@ def fetch_window(lookback=C.LOOKBACK):
     if len(df) < lookback:
         raise RuntimeError(f"Only {len(df)} clean hours from NOAA; "
                            f"need {lookback}. Try again shortly.")
-    window = df.iloc[-lookback:].copy()
+    return df.iloc[-lookback:].copy()
+
+
+def fetch_window(lookback=C.LOOKBACK):
+    """Return (window_df, dst0). window_df has RAW_COLS at hourly cadence,
+    length >= lookback (most recent hours). dst0 is the physics init state."""
+    mag = _table(MAG)          # time_tag, bt, by_gsm, bz_gsm, ... (active spacecraft)
+    pla = _table(PLASMA)       # time_tag, density, speed, ...
+    window = clean_window(mag, pla, lookback)
 
     dst0 = fetch_recent_dst()
     if dst0 is None:

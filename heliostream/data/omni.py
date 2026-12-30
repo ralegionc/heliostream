@@ -96,7 +96,8 @@ def _fetch_hapiclient(start, stop):
 
 def _fetch_csv(start, stop):
     import io, requests
-    info = requests.get(f"{SERVER}/info", params={"dataset": DATASET}, timeout=60).json()
+    # CDAWeb runs HAPI 2.0, which names the parameters id / time.min / time.max
+    info = requests.get(f"{SERVER}/info", params={"id": DATASET}, timeout=60).json()
     names = [p["name"] for p in info["parameters"] if p["name"].lower() != "time"]
     descs = {p["name"]: p.get("description", "") for p in info["parameters"]}
     chosen = _resolve(names, descs)
@@ -105,8 +106,8 @@ def _fetch_csv(start, stop):
     ordered = sorted(set(chosen.values()), key=lambda nm: order[nm])
     plist = ",".join(ordered)
     r = requests.get(f"{SERVER}/data", params={
-        "dataset": DATASET, "parameters": plist,
-        "start": f"{start}T00:00:00Z", "stop": f"{stop}T00:00:00Z",
+        "id": DATASET, "parameters": plist,
+        "time.min": f"{start}T00:00:00Z", "time.max": f"{stop}T00:00:00Z",
         "format": "csv"}, timeout=600)
     r.raise_for_status()
     raw = pd.read_csv(io.StringIO(r.text), header=None, names=["time"] + ordered)
@@ -128,12 +129,17 @@ def _fetch_csv(start, stop):
     return out[["bt", "bz", "by", "v", "n", "dst"]]
 
 
-def fetch(start="2016-01-01", stop="2024-01-01", max_gap_hours=6) -> pd.DataFrame:
+def fetch(start="2016-01-01", stop="2024-01-01", max_gap_hours=6,
+          use_hapiclient=True) -> pd.DataFrame:
     """Fetch OMNI hourly solar wind + Dst -> tidy [bt,bz,by,v,n,dst] frame.
 
     Short gaps (<= max_gap_hours) are interpolated; longer gaps dropped.
+    use_hapiclient=False skips hapiclient (which keeps its own download cache)
+    and reads the plain CSV with requests instead.
     """
     try:
+        if not use_hapiclient:
+            raise ImportError
         df = _fetch_hapiclient(start, stop)
     except ImportError:
         df = _fetch_csv(start, stop)

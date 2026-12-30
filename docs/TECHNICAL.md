@@ -20,6 +20,7 @@ Everything here runs on a normal laptop. No GPU, no cloud account, no API keys.
 2. [The jargon, explained](#2-the-jargon-explained)
 3. [What this project actually does](#3-what-this-project-actually-does)
 4. [Results on real NASA data](#4-results-on-real-nasa-data)
+   - [On the live feed, 2024 to 2025](#on-the-live-feed-2024-to-2025)
 5. [Quick start](#5-quick-start)
 6. [The four things you can run](#6-the-four-things-you-can-run)
 7. [How it works, layer by layer](#7-how-it-works-layer-by-layer)
@@ -303,6 +304,82 @@ Three things worth noticing:
 
 *(Numbers vary slightly between runs, since training is not perfectly deterministic.)*
 
+### On the live feed, 2024 to 2025
+
+The numbers above come from definitive OMNI data. To measure what an operational forecaster
+would get, `eval_live.py` replays NOAA's archived real-time feed through the same model, hour
+by hour, for 2024-01-01 to 2025-12-31. None of it was used in training (training data ends in
+2023).
+
+**The feed.** DSCOVR's operational one-minute products (`m1m` magnetometer, `f1m` Faraday cup)
+from NOAA NCEI's public archive, which are made from the real-time stream rather than the
+reprocessed science files, and SWPC's daily ACE real-time lists for days when DSCOVR was out.
+A day comes from DSCOVR when it has at least half its minutes, otherwise from ACE: 619 DSCOVR
+days and 112 ACE days, including DSCOVR's outage from mid-July to mid-October 2025. Only fill
+values are removed. Spikes, gaps and quality-flagged minutes stay in. Loader:
+`heliostream/data/noaa_archive.py`.
+
+**The replay.** For each forecast hour t, the service is called at the top of hour t+1 with only
+the previous 24 hours of feed, the length of SWPC's one-day JSON. The window goes through
+`noaa_live.clean_window`, the live service's own gap handling: hourly means, gaps up to 3 hours
+interpolated, otherwise no forecast. Code: `heliostream/replay.py`. The clean run uses the usual
+OMNI windowing on the same origin hours. Both runs use OMNI's Dst for the starting value and
+the targets, so the only difference is the solar wind input.
+
+Scored on the 16,328 hours where both runs produced a forecast and all six targets exist
+(1,061 storm hours at +1 h, 188 intense):
+
+| RMSE (nT) | All | Storm | Intense | +1 h | +2 h | +3 h | +4 h | +5 h | +6 h |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Clean (OMNI) | 10.56 | 27.81 | 55.45 | 4.44 | 7.39 | 9.71 | 11.50 | 12.91 | 14.22 |
+| **Live feed** | **10.94** | **25.51** | **50.42** | **5.10** | **7.45** | **9.79** | **11.78** | **13.41** | **14.90** |
+| Persistence | 12.55 | 36.28 | 71.70 | 5.61 | 9.04 | 11.46 | 13.54 | 15.29 | 16.85 |
+| Live, held back 1 h | 11.35 | 27.76 | | | | | | | |
+
+- **The overall gap is 0.38 nT (4%).** A day-block bootstrap puts the 95% interval for
+  live minus clean at -0.05 to +0.78 nT, so it is small and not clearly above noise. The +1 h
+  forecast takes the biggest hit (15%).
+- **The storm-time advantage of the live feed is a timing artefact.** OMNI is time-shifted to
+  the bow-shock nose. The real-time feed is not, so it arrives roughly an hour earlier relative
+  to the training data. Feeding the live windows one hour late removes the advantage exactly
+  (27.76 against 27.80) and doubles the overall gap to 0.8 nT (7%). The fair reading: same
+  timing, the live feed is about 7% worse overall and no better in storms.
+- **Availability.** The live service could build an input for 93.8% of hours (96.5% of storm
+  hours), against 99.5% on OMNI. In the November 2025 storm it went dark for 12% of the hours
+  around the peak.
+- **Spacecraft.** The ACE days were quieter and scored better on both feeds (live 7.74, clean
+  7.94), so the switch itself did not visibly hurt.
+
+Worst storms, RMSE over all horizons within 24 hours of the peak:
+
+| Peak | Min Dst | Clean | Live | Live hours served |
+|---|:---:|:---:|:---:|:---:|
+| 2024-05-11 | -406 | 72.9 | 63.2 | 100% |
+| 2024-10-11 | -333 | 51.3 | 44.5 | 94% |
+| 2025-11-12 | -217 | 49.1 | 48.3 | 88% |
+| 2025-01-01 | -212 | 28.6 | 29.3 | 94% |
+| 2024-08-12 | -188 | 25.3 | 25.1 | 100% |
+
+The two 2024 storms are far beyond the training range (worst training storm: -234 nT), and the
+errors show it.
+
+**Conformal coverage on the live feed.** With the factors saved from validation (2020 to 2022,
+clean data), 90% intervals covered 89.0% of live outcomes and 88.2% of clean ones, with all
+horizons between 86% and 91%. So the intervals carry over to the live feed. In storm hours
+coverage drops to 80.4% (live) and 78.6% (clean): the weakness is storms, not the feed.
+Recalibrating every day on the previous 90 days of the same feed's forecasts (only those whose
+targets are already observed) gives 89.5% overall and 81.6% in storms on live data, with
+intervals about 2% wider. Recalibration fixes the overall level but not the storm-time
+undercoverage, which would need intervals conditioned on storm state.
+
+**Caveats.** The archived `m1m`/`f1m` files are SWPC's one-minute products published the next
+day, the closest public record of the real-time stream, not a capture of the JSON as served.
+The day-level spacecraft choice approximates SWPC's operational switching. The real-time Dst a
+live service would read (Kyoto quick-look) is rougher than the provisional values used here,
+which this test does not capture.
+
+Full numbers: [live_replay_results.json](live_replay_results.json).
+
 ---
 
 ## 5. Quick start
@@ -511,6 +588,8 @@ heliostream/
 │   ├── data/synthetic.py          the offline simulator
 │   ├── data/omni.py               real NASA historical data (via CDAWeb HAPI)
 │   ├── data/noaa_live.py          real NOAA live feed
+│   ├── data/noaa_archive.py       archived real-time feed (DSCOVR, ACE) for replay
+│   ├── replay.py                  replays the archived feed hour by hour, as if live
 │   ├── data/features.py           feature engineering and time-based windowing
 │   ├── train.py                   training loop, storm weighting, model registry
 │   ├── evaluate.py                metrics, conformal calibration, baselines, plots
@@ -525,6 +604,7 @@ heliostream/
 │   ├── orchestration/             Dagster assets, jobs, schedule
 │   ├── docker-compose.yml         Redpanda + console + producer + consumer
 │   └── tests/                     bus, warehouse, and feature-parity tests
+├── eval_live.py                 live-feed replay against clean data (section 4)
 ├── heliostream_omni.ipynb       real-data notebook (runs in Google Colab)
 └── tests/                       model tests (physics, shapes, calibration)
 ```
@@ -546,7 +626,8 @@ which is out of scope here.
 
 **This is not a MagNet leaderboard result.** NASA and NOAA ran a public competition on this exact
 task. Their benchmark scored 15.2 nT and the winners reached about 11 nT. Our 8.16 nT is *not*
-comparable: we use hourly definitive OMNI data (cleaner than the real-time feed they scored on),
+comparable: we use hourly definitive OMNI data (cleaner than the real-time feed they scored on;
+our own live-feed replay puts that difference at about 4%),
 a different test split, and a different target formulation. The honest claim is "in the ballpark
 of published skill," not "we won." A real leaderboard number would require running inside their
 exact data and scoring harness.
@@ -555,12 +636,17 @@ exact data and scoring harness.
 Any claim about extreme-event performance rests on a small number of events. This is genuinely
 the open problem in the field, not a shortcoming unique to this project.
 
-**Definitive data is easier than live data.** OMNI is carefully reprocessed after the fact. The
-real-time NOAA feed is noisier, gappier, and occasionally switches which spacecraft it uses.
-Operational skill would be lower than the numbers above.
+**Live data is a little harder, and measured.** On two years of replayed real-time data the
+model is 4% worse overall than on definitive OMNI (7% once the timing difference is removed),
+15% worse at +1 h, and has no forecast in about 6% of hours because of feed gaps. See
+[On the live feed](#on-the-live-feed-2024-to-2025). The model is trained on bow-shock-shifted
+OMNI but runs on unshifted L1 data, and the live test used provisional rather than quick-look
+Dst.
 
 **Conformal calibration assumes exchangeability.** Forecasting a later time period technically
-violates that assumption, which is likely why coverage lands at 88.5% rather than exactly 90%.
+violates that assumption, which is likely why coverage lands at 88.5% rather than exactly 90%. Coverage
+holds near 89% on the live feed too, but in storm hours it is only about 80%, and rolling
+recalibration on recent data raises that only to 82%.
 
 **DuckDB is single-writer.** Fine for a laptop, but you cannot have Dagster and the streaming
 consumer writing at once. A production version would use Postgres.
@@ -575,6 +661,8 @@ Compose, but the file-backed bus is what the automated tests use.
 **Data sources**
 - NASA/GSFC OMNI, via the CDAWeb HAPI interface: https://cdaweb.gsfc.nasa.gov/hapi/
 - NOAA Space Weather Prediction Center real-time solar wind: https://services.swpc.noaa.gov/
+- NOAA NCEI DSCOVR archive (operational one-minute products): https://archive.data.noaa.gov/satellite-spaceweather
+- SWPC ACE real-time daily lists, mirrored at https://sohoftp.nascom.nasa.gov/sdb/goes/ace/daily/
 
 **Science**
 - O'Brien, T. P., and McPherron, R. L. (2000). *An empirical phenomenological model for the

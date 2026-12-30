@@ -74,6 +74,29 @@ The last row isn't a fair fight either. Heliostream is told the current Dst, and
 
 **It also says how sure it is.** Each prediction comes with a range that should contain the real value 90% of the time. To set the width, I looked at how wrong the model was on data it hadn't trained on and used that. This is called **conformal prediction**. In the test, the ranges were right 88.5% of the time, which is close.
 
+## Does it hold up on the live feed?
+
+Everything above used NASA's **cleaned** data. Weeks after the fact, NASA fixes glitches, fills holes and lines several satellites up into one tidy record. A forecaster never gets that. It gets the **live feed**: raw one-minute readings with gaps, sudden spikes, and the odd day when the main satellite fails and NOAA switches to a backup.
+
+So I replayed two years of the live feed, 2024 and 2025, as if it were happening. The model never saw any of it in training. For every hour, the program only looks at what the live feed had shown up to that moment, cleans it with the same code the live dashboard uses, and makes a forecast. Then I scored the same hours on NASA's cleaned data and compared. The two years include the biggest storm in twenty years (May 2024, Dst -406) and a 13-week stretch when the main satellite, DSCOVR, was down and the backup, ACE, filled in.
+
+Typical error in nanotesla (smaller is better), on the same 16,328 hours:
+
+| | All hours | Storm hours | 1 hour ahead | 6 hours ahead | Range right (target 90%) |
+|---|---|---|---|---|---|
+| Cleaned data | 10.6 | 27.8 | 4.4 | 14.2 | 88% |
+| **Live feed** | **10.9** | **25.5** | **5.1** | **14.9** | **89%** |
+| "Nothing will change" | 12.6 | 36.3 | 5.6 | 16.9 | |
+
+What this shows:
+
+- **The live feed costs about 0.4 nT overall,** roughly 4%. That is small enough that it could partly be luck. The first hour suffers most: 5.1 against 4.4, about 15% worse, because that forecast leans hardest on the latest readings.
+- **In storms the live feed looks better, but only because it is an hour early.** NASA shifts its data to the moment the wind reaches Earth. The live feed is read at the satellite, about an hour sooner. When I hold the live data back by one hour, the storm advantage disappears (27.8 against 27.8), and the overall gap grows to 0.8 nT (about 7%).
+- **Sometimes there is no forecast at all.** If the last 24 hours of the feed have a hole longer than 3 hours, the dashboard can't build its input and gives up. That happened in about 1 hour in 16 (6%). Around the peak of the November 2025 storm it happened in 12% of hours.
+- **The ranges hold up overall but are too narrow in storms.** On the live feed they were right 89% of the time. In storm hours that fell to 80%, and it was 79% on cleaned data too, so the storms are the problem, not the feed. Re-tuning the ranges every day on the last 90 days of live forecasts brings the overall figure to about 90%, but storm hours only rise to 82%.
+
+These two years are harder than the original test years (10.6 against 8.2 on cleaned data), because the Sun was near the peak of its 11-year cycle and two storms were far bigger than any the model had seen.
+
 ## Try it yourself
 
 You need Python 3.10 or newer. This version uses the built-in simulator, so it works without internet:
@@ -90,11 +113,16 @@ Then open http://127.0.0.1:8000 to see the live storm dashboard. Training takes 
 
 To run the data pipeline or use real NASA data, follow the [technical write-up](docs/TECHNICAL.md).
 
+To repeat the live-feed test, you need a model trained on the real NASA data first (see the write-up). Then run `python eval_live.py`. It downloads about 90 MB of NOAA archives, which needs no account, and takes around 10 minutes.
+
 ## What it can't do
 
 - **Only the first hour is a real early warning.** That's how far ahead the satellite sees. For hours 2 to 6, the model assumes the solar wind stays as it is.
 - **The biggest storms are the hardest,** and there are only a few in ten years to learn from.
-- **It was tested on cleaned-up data.** NASA tidies these measurements afterwards. The live feed is messier, so expect worse results there.
+- **On the live feed it is a little worse,** about 4% overall and 15% for the first hour, and about 1 hour in 16 has no forecast because of gaps in the feed.
+- **The uncertainty ranges are too narrow during storms.** They catch the real value about 80% of the time instead of 90%, on both cleaned and live data.
+- **It was trained on data shifted to Earth but runs on data read at the satellite,** so on the live feed its inputs arrive about an hour earlier than in training. Training on the unshifted feed should fix that.
+- **The live test used NASA's final Dst numbers** for the current value and for scoring. The live Dst that would really be available is rougher, so the real gap may be a bit larger.
 - **The Kafka version has been used less** than the simple file version.
 
 ## Finding your way around the code
@@ -104,11 +132,25 @@ To run the data pipeline or use real NASA data, follow the [technical write-up](
 | `heliostream/models/physics.py` | The leaky bucket equation |
 | `heliostream/models/hybrid.py` | The network and equation joined together |
 | `heliostream/models/baseline.py` | The simpler methods I compared with |
+| `heliostream/data/noaa_live.py` | Reads the live feed for the dashboard |
+| `heliostream/data/noaa_archive.py` | Downloads past live-feed data from NOAA's archives |
+| `heliostream/replay.py` | Replays that past feed hour by hour, as if live |
+| `eval_live.py` | The live-feed test: cleaned against live, side by side |
 | `data_engineering/` | The whole data pipeline |
 | `data_engineering/dbt/` | The cleaning queries and data tests |
 | `dashboard/index.html` | The live dashboard |
 
 Start with `physics.py`. It's short, and everything else is built around it.
+
+## How the live-feed test was built
+
+NOAA only keeps the live feed online for a few days, so I needed old copies. NOAA's public archive keeps the one-minute data made from DSCOVR's live stream, which is not the tidied science version, and its daily lists from the backup satellite ACE. Neither needs an account. For each day I used DSCOVR if it had at least half the day's readings and ACE if not, much as NOAA switches. I kept the spikes and the gaps.
+
+Then for each hour I took only the 24 hours of feed before that moment and passed them through the same cleaning function the live dashboard uses. If the dashboard would have failed, there's no forecast for that hour. Tests check that nothing after the forecast time can leak in, that gaps are handled like the dashboard handles them, and that the switch to the backup satellite works.
+
+While building this I found that NOAA had retired the address the live dashboard read from, so it had stopped working. It now reads NOAA's newer feed and keeps whichever satellite NOAA marks as active.
+
+The full numbers are in [docs/live_replay_results.json](docs/live_replay_results.json).
 
 ## Want the details?
 
