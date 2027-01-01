@@ -180,3 +180,14 @@ def test_rolling_factors_are_causal_and_calibrated():
     cov = R.covered(mean[have], std[have], y[have], f[have]).mean()
     assert 0.87 <= cov <= 0.93
     assert R.covered(mean, std, y, np.full(H, 1.645)).mean() < 0.65
+
+
+def test_fetch_window_flags_a_guessed_dst(monkeypatch):
+    mag, pla = minute_feed(hours=24)
+    monkeypatch.setattr(noaa_live, "_table", lambda url: mag if url == noaa_live.MAG else pla)
+    monkeypatch.setattr(noaa_live, "fetch_recent_dst", lambda: None)
+    w, d0 = noaa_live.fetch_window()
+    assert d0 == noaa_live.FALLBACK_DST and w.attrs.get("dst0_fallback")
+    monkeypatch.setattr(noaa_live, "fetch_recent_dst", lambda: -120.0)
+    w, d0 = noaa_live.fetch_window()
+    assert d0 == -120.0 and not w.attrs.get("dst0_fallback")

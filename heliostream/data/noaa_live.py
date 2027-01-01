@@ -24,6 +24,7 @@ from .. import config as C
 BASE = "https://services.swpc.noaa.gov/json/rtsw"
 MAG = f"{BASE}/rtsw_mag_1m.json"
 PLASMA = f"{BASE}/rtsw_wind_1m.json"
+FALLBACK_DST = -15.0   # nT, used only when no real-time Dst can be fetched
 # RTSW column names -> the names the rest of this module uses
 RENAME = {"proton_density": "density", "proton_speed": "speed"}
 # Candidate real-time Dst-like products (tried in order; optional).
@@ -104,7 +105,9 @@ def fetch_window(lookback=C.LOOKBACK):
 
     dst0 = fetch_recent_dst()
     if dst0 is None:
-        # Fall back to a quiet-time anchor; the forecast is driven mainly by the
-        # solar-wind window, dst0 is only the ODE initial condition.
-        dst0 = -15.0
+        # Fall back to a quiet-time anchor so the dashboard still shows
+        # something, but say so: the current Dst is the model's starting point
+        # and most of its skill, so during a storm this guess is badly wrong.
+        dst0 = FALLBACK_DST
+        window.attrs["dst0_fallback"] = True
     return window, float(dst0)

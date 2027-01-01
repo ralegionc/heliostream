@@ -136,6 +136,8 @@ def make_app(model_name="hybrid", demo=False):
                 from .data import noaa_live
                 window, dst0 = noaa_live.fetch_window()
                 src = "noaa-live"
+                if window.attrs.get("dst0_fallback"):
+                    src += f" (no live Dst, assumed {dst0:.0f} nT)"
             return JSONResponse(build_nowcast(model, norm, window, dst0,
                                               source=src, factors=factors))
         except Exception as e:  # surface errors to the dashboard cleanly

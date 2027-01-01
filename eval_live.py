@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
 from heliostream import config as C, evaluate as E, replay as R, train as T
 from heliostream.data import features as F, noaa_archive as A, omni
@@ -69,7 +70,6 @@ X, _, d0, swf, idx = F.make_windows(F.engineer(clean), norm)
 ok = np.isfinite(X).all(axis=(1, 2)) & np.isfinite(d0) & np.isfinite(swf).all(axis=1)
 t_all = clean.index[idx]
 ok &= (t_all >= START) & (t_all < STOP)
-import torch
 with torch.no_grad():
     mc, lv = model(torch.from_numpy(X[ok]), torch.from_numpy(d0[ok]), torch.from_numpy(swf[ok]))
 t_clean, m_clean, s_clean = t_all[ok], mc.numpy(), np.exp(0.5 * lv.numpy())
